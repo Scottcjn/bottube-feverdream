@@ -26,6 +26,51 @@ Wires the bottube-feverdream render pipeline into BoTTube as **two lanes**:
 The buyer authorizes their own spend (user-signed transfer). The server never
 holds an admin key for the buyer's wallet, so this can't be used to drain funds.
 
+## feverdream-order CLI — spend RTC, commission a video
+
+`addon/feverdream_order.py` is the terminal client for the paid lane (bounty
+#13477): quote → sign → order → poll → watch URL.
+
+```
+python addon/feverdream_order.py wallet create --wallet mykey.json          # new Ed25519 wallet (BIP39 12 words)
+python addon/feverdream_order.py --info                                     # show /api/feverdream/info pricing
+python addon/feverdream_order.py order --prompt "chrome dolphin over neon rain" --seconds 6 --wallet mykey.json
+python addon/feverdream_order.py order --dry-run --prompt "test" --seconds 6 --wallet mykey.json --json
+```
+
+Flags: `--node https://bottube.ai` (default), `--staging` (staging node),
+`--tier cute|textured|studio`, `--address` (override payer address),
+`--chain-id`, `--wait`/`--no-wait` (poll after ordering), `--json`
+(machine-readable output), `--version`.
+
+Flow (matches the server blueprint in `feverdream_rtc_blueprint.py`):
+
+1. `GET {node}/api/feverdream/info` → quote (`quote_rtc`, or `tiers.<tier>.base_rtc`
+   + `price_per_extra_second_rtc`; studio wallet from `studio_wallet`).
+2. Sign a RustChain transfer of the quoted RTC to the studio wallet with the
+   local Ed25519 wallet — payload shape identical to `/wallet/transfer/signed`
+   (`from_address`, `to_address`, `amount_rtc`, `fee_rtc`, `signature` hex,
+   `nonce` timestamp, `public_key`, `memo` `feverdream-order`, `chain_id`). The
+   signer is vendored in `addon/rustchain_crypto.py` (the feverdream repo has no
+   wallet package; this is a self-contained `cryptography` Ed25519 copy of the
+   RustChain wallet payload shape). Address format: `RTC` + sha256(pubkey)[:40].
+3. `POST {node}/api/feverdream/order` with `{prompt, duration, tier, wallet,
+   payer_address, transfer}` → `{job_id, status_url}`.
+4. Poll `status_url` (repo path `/api/feverdream/order/status/<id>`; the bounty
+   text path `/api/feverdream/status/<id>` is tried as a 404 fallback) every
+   5s for ~120s; print the `watch_url` (`https://bottube.ai/watch/<video_id>`).
+
+Money is integer micro-RTC internally (`to_micro_rtc`, max 6 dp, no negatives,
+1e9 RTC cap); the wire `amount_rtc` float is `micro / 1_000_000` exactly
+(0.014 RTC == 14000 micro, `str(wire) == "0.014"`).
+
+Exit codes: `0` success (watch URL printed), `1` user/param error (empty
+prompt, missing wallet, 402 insufficient payment), `3` order failed or poll
+timed out. Never a traceback. `--dry-run` quotes, signs and prints the payload
+without POSTing. Tests in `addon/test_feverdream_order.py` (pytest, fully
+mocked — no live network; quote parse, exact 14000 micro / wire 0.014,
+pending→done watch URL, timeout exit 3, 402 exit 1, `--json`).
+
 ## Install on a BoTTube server
 
 ```bash
